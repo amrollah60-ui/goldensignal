@@ -1,0 +1,266 @@
+//+------------------------------------------------------------------+
+//|                                              Alarm_Reactor_Pro.mq5 |
+//|                        Copyright 2024, MetaQuotes Software Corp. |
+//|                                             https://www.mql5.com |
+//+------------------------------------------------------------------+
+#property copyright "Copyright 2024, MetaQuotes Software Corp."
+#property link      "https://www.mql5.com"
+#property version   "3.00"
+#property description "Advanced Trading Robot with Web Signals"
+
+input double RiskPercent = 1.0;
+input double SL_Pips = 20;
+input double TP_Pips = 40;
+input color  BuyColor = clrBlue;
+input color  SellColor = clrRed;
+input bool   EnableWebSignals = true;
+
+int dailyTradeCount = 0;
+string currentTPObject = "";
+string currentSLObject = "";
+
+int OnInit()
+{
+   Print("=== ALARM REACTOR PRO - READY ===");
+   ObjectsDeleteAll(0, -1, -1);
+   CreateButtons();
+   return INIT_SUCCEEDED;
+}
+
+void OnTick()
+{
+   CheckManualClose();
+}
+
+void CheckManualClose()
+{
+   static int lastPositions = 0;
+   int currentPositions = PositionsTotal();
+   if(lastPositions > 0 && currentPositions < lastPositions)
+   {
+      CleanTP_SL_Lines();
+   }
+   lastPositions = currentPositions;
+}
+
+void CleanTP_SL_Lines()
+{
+   ObjectsDeleteAll(0, -1, OBJ_HLINE);
+   ObjectsDeleteAll(0, -1, OBJ_TREND);
+}
+
+void CreateButtons()
+{
+   if(ObjectCreate(0, "Buy_Btn", OBJ_BUTTON, 0, 0, 0))
+   {
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_XDISTANCE, 20);
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_YDISTANCE, 150);
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_XSIZE, 80);
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_YSIZE, 30);
+      ObjectSetString(0, "Buy_Btn", OBJPROP_TEXT, "BUY");
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_COLOR, clrWhite);
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_BGCOLOR, BuyColor);
+      ObjectSetInteger(0, "Buy_Btn", OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   }
+
+   if(ObjectCreate(0, "Sell_Btn", OBJ_BUTTON, 0, 0, 0))
+   {
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_XDISTANCE, 110);
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_YDISTANCE, 150);
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_XSIZE, 80);
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_YSIZE, 30);
+      ObjectSetString(0, "Sell_Btn", OBJPROP_TEXT, "SELL");
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_COLOR, clrWhite);
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_BGCOLOR, SellColor);
+      ObjectSetInteger(0, "Sell_Btn", OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   }
+}
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_OBJECT_CLICK)
+   {
+      if(sparam == "Buy_Btn")
+      {
+         Print("=== BUY Signal Received ===");
+         ExecuteTrade(ORDER_TYPE_BUY);
+         ObjectSetInteger(0, "Buy_Btn", OBJPROP_STATE, false);
+      }
+      else if(sparam == "Sell_Btn")
+      {
+         Print("=== SELL Signal Received ===");
+         ExecuteTrade(ORDER_TYPE_SELL);
+         ObjectSetInteger(0, "Sell_Btn", OBJPROP_STATE, false);
+      }
+      ChartRedraw();
+   }
+}
+
+void ExecuteTrade(ENUM_ORDER_TYPE orderType)
+{
+   string symbol = _Symbol;
+   double entry = (orderType == ORDER_TYPE_BUY) ? SymbolInfoDouble(symbol, SYMBOL_ASK) : SymbolInfoDouble(symbol, SYMBOL_BID);
+   double sl = CalculateSL(symbol, orderType, entry);
+   double tp = CalculateTP(symbol, orderType, entry);
+   double lotSize = CalculateLotSize(symbol, entry, sl);
+   OpenOrder(symbol, orderType, entry, sl, tp, lotSize);
+}
+
+double CalculateSL(string symbol, ENUM_ORDER_TYPE orderType, double entry)
+{
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   if(orderType == ORDER_TYPE_BUY)
+      return entry - (SL_Pips * 10 * point);
+   else
+      return entry + (SL_Pips * 10 * point);
+}
+
+double CalculateTP(string symbol, ENUM_ORDER_TYPE orderType, double entry)
+{
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   if(orderType == ORDER_TYPE_BUY)
+      return entry + (TP_Pips * 10 * point);
+   else
+      return entry - (TP_Pips * 10 * point);
+}
+
+double CalculateLotSize(string symbol, double entry, double sl)
+{
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double riskAmount = balance * (RiskPercent / 100.0);
+   double priceDiff = MathAbs(entry - sl);
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   double pipValue = point * 10;
+   
+   double lotSize = riskAmount / (priceDiff / pipValue);
+   double minLot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   
+   lotSize = MathMax(lotSize, minLot);
+   return NormalizeDouble(lotSize, 2);
+}
+
+void OpenOrder(string symbol, ENUM_ORDER_TYPE orderType, double entry, double sl, double tp, double lotSize)
+{
+   MqlTradeRequest request;
+   MqlTradeResult result;
+   ZeroMemory(request);
+   ZeroMemory(result);
+   
+   request.action = TRADE_ACTION_DEAL;
+   request.symbol = symbol;
+   request.volume = lotSize;
+   request.type = orderType;
+   request.price = entry;
+   request.sl = sl;
+   request.tp = tp;
+   request.deviation = 50;
+   request.magic = 2024;
+   
+   bool success = OrderSend(request, result);
+   
+   if(success && result.retcode == TRADE_RETCODE_DONE)
+   {
+      dailyTradeCount++;
+      CreateSignalArrow(orderType, entry);
+      CreateTP_SL_Lines(symbol, sl, tp);
+      
+      if(EnableWebSignals)
+      {
+         string signalType = (orderType == ORDER_TYPE_BUY) ? "BUY" : "SELL";
+         SendSignalToWeb(signalType, symbol, entry, sl, tp, lotSize);
+      }
+      
+      string message = StringFormat(
+         "✅ Trade Opened! %s | Entry: %.5f | SL: %.5f | TP: %.5f | Volume: %.2f",
+         orderType == ORDER_TYPE_BUY ? "BUY" : "SELL",
+         entry, sl, tp, lotSize
+      );
+      
+      Print(message);
+      Alert(message);
+   }
+   else
+   {
+      Print("❌ Trade error. Code: ", result.retcode);
+   }
+}
+
+void CreateTP_SL_Lines(string symbol, double sl, double tp)
+{
+   string baseName = "Level_" + IntegerToString((int)TimeCurrent());
+   
+   currentSLObject = baseName + "_SL";
+   if(ObjectCreate(0, currentSLObject, OBJ_HLINE, 0, 0, sl))
+   {
+      ObjectSetInteger(0, currentSLObject, OBJPROP_COLOR, clrRed);
+      ObjectSetInteger(0, currentSLObject, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetInteger(0, currentSLObject, OBJPROP_WIDTH, 2);
+   }
+   
+   currentTPObject = baseName + "_TP";
+   if(ObjectCreate(0, currentTPObject, OBJ_HLINE, 0, 0, tp))
+   {
+      ObjectSetInteger(0, currentTPObject, OBJPROP_COLOR, clrLime);
+      ObjectSetInteger(0, currentTPObject, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetInteger(0, currentTPObject, OBJPROP_WIDTH, 2);
+   }
+}
+
+void CreateSignalArrow(ENUM_ORDER_TYPE orderType, double price)
+{
+   string arrowName = "Signal_" + IntegerToString((int)TimeCurrent());
+   datetime currentTime = TimeCurrent();
+   
+   if(orderType == ORDER_TYPE_BUY)
+   {
+      if(ObjectCreate(0, arrowName, OBJ_ARROW_BUY, 0, currentTime, price))
+      {
+         ObjectSetInteger(0, arrowName, OBJPROP_COLOR, clrLime);
+         ObjectSetInteger(0, arrowName, OBJPROP_WIDTH, 3);
+      }
+   }
+   else
+   {
+      if(ObjectCreate(0, arrowName, OBJ_ARROW_SELL, 0, currentTime, price))
+      {
+         ObjectSetInteger(0, arrowName, OBJPROP_COLOR, clrRed);
+         ObjectSetInteger(0, arrowName, OBJPROP_WIDTH, 3);
+      }
+   }
+}
+
+void SendSignalToWeb(string signal_type, string symbol, double entry, double sl, double tp, double volume)
+{
+   string url = "https://amrollah60-ui.github.io/goldensignal/";
+   string post_data = "type=" + signal_type + 
+                     "&symbol=" + symbol + 
+                     "&entry=" + DoubleToString(entry, 5) + 
+                     "&sl=" + DoubleToString(sl, 5) + 
+                     "&tp=" + DoubleToString(tp, 5) + 
+                     "&volume=" + DoubleToString(volume, 2) + 
+                     "&time=" + TimeToString(TimeCurrent(), TIME_SECONDS);
+   
+   char data[], result[];
+   string headers = "Content-Type: application/x-www-form-urlencoded";
+   
+   int data_size = StringToCharArray(post_data, data, 0, WHOLE_ARRAY);
+   if(data_size > 0)
+   {
+      ArrayResize(data, data_size-1);
+      int res = WebRequest("POST", url, headers, 5000, data, result, headers);
+      
+      if(res == 200)
+         Print("✅ Signal sent to web page");
+      else
+         Print("❌ Web error: ", res, " - ", GetLastError());
+   }
+}
+
+void OnDeinit(const int reason)
+{
+   ObjectDelete(0, "Buy_Btn");
+   ObjectDelete(0, "Sell_Btn");
+   CleanTP_SL_Lines();
+   Print("Robot stopped");
+}
+//+------------------------------------------------------------------+
